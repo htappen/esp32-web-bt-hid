@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ESP32 BLE HID</title>
+<style>
+:root{--bg:#0d1117;--bar:#161b22;--bd:#30363d;--fg:#e6edf3;--mut:#8b949e;--grn:#22c55e;--blu:#3b82f6;--amb:#f59e0b;--red:#ef4444}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column}
+#bar{min-height:36px;background:var(--bar);border-bottom:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:4px 10px;font-size:12px;user-select:none}
+.grp{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-weight:600;background:#1f2937;border:1px solid var(--bd)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut);display:inline-block}
+.ble-conn{color:#86efac;border-color:#166534;background:#052e16}
+.ble-conn .dot{background:var(--grn)}
+.ble-adv{color:#93c5fd;border-color:#1e40af;background:#0c192e}
+.ble-adv .dot{background:var(--blu)}
+.ws-ok{background:var(--grn)}.ws-wait{background:var(--amb)}.ws-err{background:var(--red)}.mut{color:var(--mut)}
+button,a.btn{background:#21262d;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:3px 8px;font:inherit;cursor:pointer;text-decoration:none}
+button:hover,a.btn:hover{background:#30363d}
+button.act{background:#1f3a5f;border-color:var(--blu);color:#bfdbfe}
+label.ctl{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+input[type=range]{width:76px;accent-color:var(--blu);vertical-align:middle}
+#pad{flex:1;position:relative;display:flex;align-items:center;justify-content:center;touch-action:none;user-select:none;outline:none;cursor:crosshair}
+#pad.touch{cursor:default}#pad.locked{cursor:none}
+.card{text-align:center;max-width:440px;padding:18px 22px;border-radius:10px;background:rgba(22,27,34,.85);border:1px solid var(--bd);pointer-events:none}
+.card h2{margin:0 0 6px;font-size:15px}.card p{margin:4px 0;color:var(--mut);font-size:12px}
+.card .warn{color:#fca5a5;margin-top:8px}.card .hint{color:#93c5fd;margin-top:8px}
+.card.over{border-color:var(--red);pointer-events:auto}
+.kbd{display:inline-block;padding:1px 5px;border:1px solid var(--bd);border-radius:4px;background:var(--bg);color:var(--fg);font:11px ui-monospace,monospace}
+#reconn{margin-top:10px}.hide{display:none!important}
+</style>
+</head>
+<body>
+<header id="bar">
+  <div class="grp">
+    <span id="blePill" class="pill ble-adv"><span class="dot"></span><span id="bleTxt">BLE …</span></span>
+    <span class="mut"><span id="wsDot" class="dot ws-wait"></span> <span id="wsTxt">WS</span></span>
+    <span id="netTxt" class="mut">—</span>
+  </div>
+  <div class="grp">
+    <button id="modeBtn" type="button" tabindex="-1">Lock Mouse</button>
+    <label class="ctl"><input id="macCmd" type="checkbox" tabindex="-1">Mac Cmd&rarr;Ctrl</label>
+    <label class="ctl">Speed <input id="spd" type="range" min="0.2" max="3.0" step="0.1" value="1.0" tabindex="-1"><span id="spdVal">1.0x</span></label>
+    <a class="btn" href="/settings" tabindex="-1">Settings</a>
+  </div>
+</header>
+<main id="pad" tabindex="0">
+  <div id="card" class="card">
+    <h2 id="title">Click to Lock Mouse &amp; Type</h2>
+    <p id="sub">Relative 1:1 mouse + live keyboard pass-through to Android.</p>
+    <p>Android Back: <span class="kbd">Ctrl+[</span> or <span class="kbd">Alt+Backspace</span></p>
+    <p id="note" class="hint hide"></p>
+    <button id="reconn" class="hide" type="button" tabindex="-1">Reconnect</button>
+  </div>
+</main>
+<script type="module">
+import * as HidProto from './hid_protocol.js';
+const $ = (id) => document.getElementById(id);
+const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+const getLS = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const setLS = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const sMac = getLS('esp32hid.macCmdToCtrl');
+const macOn = sMac === null ? isMac : sMac === '1';
+const sSpd = parseFloat(getLS('esp32hid.mouseSpeed') || '1.0');
+const initSpd = Number.isFinite(sSpd) ? Math.min(3, Math.max(0.2, sSpd)) : 1;
+const macEl = $('macCmd'), spdEl = $('spd'), spdVal = $('spdVal'), modeBtn = $('modeBtn'),
+  pad = $('pad'), card = $('card'), titleEl = $('title'), subEl = $('sub'), noteEl = $('note'), reconnEl = $('reconn');
+macEl.checked = macOn;
+spdEl.value = initSpd.toFixed(1);
+spdVal.textContent = initSpd.toFixed(1) + 'x';
+const kb = HidProto.createKeyboardTracker({ isMac, macCmdToCtrl: macOn });
+const wheel = HidProto.createWheelNormalizer();
+const acc = HidProto.createMouseAccumulator({ sensitivity: initSpd });
+let mode = 'lock', locked = false, everLocked = false, btns = 0, pWheel = 0,
+  ws = null, wsTimer = null, backoff = 500, over = false, tPtr = null;
+const blurCtl = (el) => { el?.blur?.(); pad.focus({ preventScroll: true }); };
+const send = (b) => { if (ws?.readyState === 1 && !over) ws.send(b); };
+const exitLock = () => { if (document.pointerLockElement === pad && document.exitPointerLock) try { document.exitPointerLock(); } catch {} };
+function releaseAll() {
+  kb.reset(); acc.reset(); wheel.reset(); pWheel = 0; btns = 0; tPtr = null;
+  send(HidProto.encodeReleaseAll());
+}
+function setNote(m, w) {
+  noteEl.className = m ? (w ? 'warn' : 'hint') : 'hide';
+  noteEl.textContent = m || '';
+}
+function syncUI() {
+  pad.classList.toggle('touch', mode === 'touchpad');
+  pad.classList.toggle('locked', mode === 'lock' && locked);
+  modeBtn.textContent = mode === 'lock' ? 'Lock Mouse' : 'Touchpad';
+  modeBtn.classList.toggle('act', mode === 'touchpad');
+  card.classList.toggle('over', over);
+  reconnEl.classList.toggle('hide', !over);
+  if (over) { titleEl.textContent = 'Session Taken Over'; subEl.textContent = 'Another browser tab took control of the HID bridge.'; return; }
+  if (mode === 'touchpad') { titleEl.textContent = 'Touchpad Mode'; subEl.textContent = 'Drag to move · Tap to left-click · Right-click · Two-finger/wheel scroll'; }
+  else if (locked) { titleEl.textContent = 'Pointer Locked — Capturing Input'; subEl.textContent = 'Press Esc to release mouse'; }
+  else { titleEl.textContent = 'Click to Lock Mouse & Type'; subEl.textContent = 'Relative 1:1 mouse + live keyboard pass-through to Android.'; }
+}
+function fallbackTouch(cna) {
+  mode = 'touchpad'; exitLock(); locked = false;
+  if (cna) setNote('Open http://192.168.4.1 in Chrome/Safari/Firefox for Pointer Lock');
+  syncUI();
+}
+modeBtn.onclick = (e) => { mode = mode === 'lock' ? 'touchpad' : 'lock'; if (mode === 'touchpad') exitLock(); setNote(''); releaseAll(); syncUI(); blurCtl(e.currentTarget); };
+macEl.onchange = (e) => { const on = macEl.checked; setLS('esp32hid.macCmdToCtrl', on ? '1' : '0'); kb.setMacCmdToCtrl(on); releaseAll(); blurCtl(e.currentTarget); };
+spdEl.oninput = () => { acc.setSensitivity(parseFloat(spdEl.value)); spdVal.textContent = acc.getSensitivity().toFixed(1) + 'x'; setLS('esp32hid.mouseSpeed', String(acc.getSensitivity())); };
+spdEl.onchange = spdEl.onpointerup = spdEl.onmouseup = (e) => blurCtl(e.currentTarget);
+document.addEventListener('pointerlockchange', () => {
+  const nxt = document.pointerLockElement === pad;
+  if (nxt) everLocked = true;
+  if (locked && !nxt) releaseAll();
+  locked = nxt;
+  if (nxt) setNote('');
+  syncUI();
+});
+document.addEventListener('pointerlockerror', () => {
+  if (!everLocked) fallbackTouch(true);
+  else setNote('Pointer Lock cooling down — click again in a moment');
+});
+function reqLock() {
+  if (typeof pad.requestPointerLock !== 'function') return fallbackTouch(true);
+  try {
+    const r = pad.requestPointerLock();
+    if (r?.catch) r.catch((err) => {
+      if (err?.name === 'NotSupportedError' || !everLocked) fallbackTouch(true);
+      else setNote('Pointer Lock cooling down — click again in a moment');
+    });
+  } catch { fallbackTouch(true); }
+}
+const bMask = (b) => b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : 0;
+const backTap = () => { send(HidProto.encodeKeyDown(0x29, 0)); send(HidProto.encodeKeyUp(0x29, 0)); };
+pad.oncontextmenu = (e) => e.preventDefault();
+pad.onauxclick = (e) => e.preventDefault();
+pad.onmousedown = (e) => {
+  if (over) return;
+  e.preventDefault();
+  pad.focus({ preventScroll: true });
+  if (mode !== 'lock') return;
+  if (!locked) { if (e.button === 0) reqLock(); return; }
+  if (e.button === 3) return backTap();
+  const bit = bMask(e.button);
+  if (bit) { btns |= bit; send(HidProto.encodeMouseButtons(btns)); }
+};
+window.addEventListener('mouseup', (e) => {
+  if (mode !== 'lock' || !locked) return;
+  const bit = bMask(e.button);
+  if (bit && (btns & bit)) { btns &= ~bit; send(HidProto.encodeMouseButtons(btns)); }
+});
+window.addEventListener('mousemove', (e) => {
+  if (!over && mode === 'lock' && locked) acc.add(e.movementX || 0, e.movementY || 0);
+});
+pad.onpointerdown = (e) => {
+  if (over || mode !== 'touchpad') return;
+  pad.focus({ preventScroll: true }); e.preventDefault();
+  if (e.button === 3) return backTap();
+  if (tPtr) return;
+  if (e.button === 2 || e.button === 1) {
+    btns |= bMask(e.button); send(HidProto.encodeMouseButtons(btns));
+    tPtr = { id: e.pointerId, btn: e.button, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, d: 0 };
+    pad.setPointerCapture?.(e.pointerId); return;
+  }
+  tPtr = { id: e.pointerId, btn: 0, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, d: 0 };
+  pad.setPointerCapture?.(e.pointerId);
+};
+pad.onpointermove = (e) => {
+  if (over || mode !== 'touchpad' || !tPtr || e.pointerId !== tPtr.id) return;
+  acc.add(e.clientX - tPtr.lx, e.clientY - tPtr.ly);
+  tPtr.lx = e.clientX; tPtr.ly = e.clientY;
+  tPtr.d = Math.max(tPtr.d, Math.hypot(e.clientX - tPtr.sx, e.clientY - tPtr.sy));
+};
+const endPtr = (e, cancel) => {
+  if (mode !== 'touchpad' || !tPtr || e.pointerId !== tPtr.id) return;
+  const p = tPtr; tPtr = null;
+  if (p.btn === 2 || p.btn === 1) {
+    const bit = bMask(p.btn);
+    if (btns & bit) { btns &= ~bit; send(HidProto.encodeMouseButtons(btns)); }
+    return;
+  }
+  if (!cancel && p.d < 4 && !over) { send(HidProto.encodeMouseButtons(btns | 1)); send(HidProto.encodeMouseButtons(btns)); }
+};
+pad.onpointerup = (e) => endPtr(e, false);
+pad.onpointercancel = (e) => endPtr(e, true);
+pad.addEventListener('wheel', (e) => {
+  if (over || (mode === 'lock' && !locked)) return;
+  e.preventDefault();
+  const s = wheel.normalize(e);
+  if (s) pWheel = Math.max(-10, Math.min(10, pWheel + s));
+}, { passive: false });
+window.addEventListener('keydown', (e) => {
+  if (over || e.target?.tagName === 'A') return;
+  if (locked || e.target === pad || e.target === document.body) e.preventDefault();
+  for (const f of kb.handleKeyDown(e, { pointerLocked: locked })) send(f);
+});
+window.addEventListener('keyup', (e) => {
+  if (over) return;
+  if (locked || e.target === pad || e.target === document.body) e.preventDefault();
+  for (const f of kb.handleKeyUp(e, { pointerLocked: locked })) send(f);
+});
+window.addEventListener('blur', releaseAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+(function tick() {
+  if (ws?.readyState === 1 && !over && ws.bufferedAmount <= 512 && (acc.hasPending() || pWheel)) {
+    const { dx, dy } = acc.flush(), w = pWheel; pWheel = 0;
+    if (dx || dy || w) send(HidProto.encodeMouseMove(dx, dy, w));
+  }
+  requestAnimationFrame(tick);
+})();
+function applyStatus(s) {
+  if (!s) return;
+  const ble = String(s.bleState || s.ble || '').toLowerCase(), conn = ble.includes('conn');
+  $('blePill').className = 'pill ' + (conn ? 'ble-conn' : 'ble-adv');
+  $('bleTxt').textContent = conn ? 'BLE Connected' : (ble.includes('pause') ? 'BLE Paused' : 'BLE Advertising');
+  const p = [];
+  if (s.wifiMode || s.wifi) p.push(String(s.wifiMode || s.wifi).toUpperCase());
+  if (s.mdns) p.push(s.mdns);
+  if (s.ip) p.push(s.ip);
+  $('netTxt').textContent = p.join(' · ') || '—';
+}
+function setWsUi(st) {
+  $('wsDot').className = 'dot ' + (st === 'ok' ? 'ws-ok' : st === 'wait' ? 'ws-wait' : 'ws-err');
+  $('wsTxt').textContent = st === 'ok' ? 'WS Live' : st === 'wait' ? 'WS …' : 'WS Offline';
+}
+function connectWs() {
+  if (over) return;
+  clearTimeout(wsTimer); setWsUi('wait');
+  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+  sock.binaryType = 'arraybuffer'; ws = sock;
+  sock.onopen = () => { backoff = 500; setWsUi('ok'); sock.send(HidProto.encodePing()); };
+  sock.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') return;
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'taken_over') { over = true; releaseAll(); setWsUi('err'); exitLock(); syncUI(); sock.close(); }
+      else if (m.type === 'status') applyStatus(m);
+    } catch {}
+  };
+  sock.onclose = () => {
+    if (ws === sock) ws = null;
+    kb.reset(); acc.reset(); wheel.reset(); pWheel = 0; btns = 0; setWsUi('err');
+    if (!over) { wsTimer = setTimeout(connectWs, backoff); backoff = Math.min(3000, backoff * 2); }
+  };
+}
+reconnEl.onclick = () => { over = false; backoff = 500; syncUI(); connectWs(); };
+setInterval(() => { if (ws?.readyState === 1 && !over && ws.bufferedAmount <= 512) ws.send(HidProto.encodePing()); }, 1500);
+fetch('/api/status').then((r) => r.ok ? r.json() : null).then(applyStatus).catch(() => {});
+syncUI(); connectWs();
+</script>
+</body>
+</html>
