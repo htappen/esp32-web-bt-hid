@@ -1,0 +1,7 @@
+.pio/
+include/web_assets.h
+__pycache__/
+*.pyc
+dist/
+.vscode/
+.DS_Store

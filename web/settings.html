@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Settings — ESP32 BLE HID</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--fg:#e6edf3;--mut:#8b949e;--blu:#3b82f6;--red:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+header{min-height:40px;background:var(--card);border-bottom:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;padding:6px 14px}
+main{max-width:820px;margin:16px auto;padding:0 12px 24px;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:14px}
+h1{margin:0;font-size:14px}h2{margin:0 0 10px;font-size:14px;border-bottom:1px solid var(--bd);padding-bottom:6px}
+.kv{display:flex;justify-content:space-between;gap:8px;margin:4px 0;font-size:12px}.kv span:first-child{color:var(--mut)}
+label{display:block;margin:8px 0 3px;color:var(--mut);font-size:12px}
+input,select{width:100%;padding:6px 8px;background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:5px;font:inherit}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+button,a.btn{background:#21262d;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:6px 11px;font:inherit;cursor:pointer;text-decoration:none}
+button:hover,a.btn:hover{background:#30363d}button:disabled{opacity:.5;cursor:not-allowed}
+button.pri{background:#1d4ed8;border-color:var(--blu)}button.pri:hover{background:#2563eb}
+button.dng{background:#7f1d1d;border-color:var(--red)}button.dng:hover{background:#991b1b}
+.msg{margin-top:8px;font-size:12px;min-height:16px}.ok{color:#86efac}.warn{color:#fcd34d}.err{color:#fca5a5}.mut{color:var(--mut);font-size:12px}
+progress{width:100%;height:10px;margin-top:8px;accent-color:var(--blu)}.hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>ESP32 BLE HID Settings</h1>
+  <a class="btn" href="/">&larr; Back to Control</a>
+</header>
+<main>
+  <section class="card">
+    <h2>Wi-Fi</h2>
+    <div class="kv"><span>Mode</span><strong id="wMode">—</strong></div>
+    <div class="kv"><span>SSID</span><span id="wSsid">—</span></div>
+    <div class="kv"><span>IP / Host</span><span id="wIp">—</span></div>
+    <div class="kv"><span>RSSI</span><span id="wRssi">—</span></div>
+    <div class="row"><button id="scanBtn" type="button">Scan Networks</button></div>
+    <div id="scanWarn" class="msg warn hide">Live scan in AP mode may briefly interrupt connection.</div>
+    <label for="ssidSel">Scanned Networks</label>
+    <select id="ssidSel"><option value="">— Select network —</option></select>
+    <label for="ssidIn">SSID (manual or hidden)</label>
+    <input id="ssidIn" maxlength="32" placeholder="Home Wi-Fi SSID">
+    <label for="passIn">Password (leave blank for open network)</label>
+    <input id="passIn" type="password" maxlength="63" placeholder="Optional">
+    <div class="row">
+      <button id="wifiSave" class="pri" type="button">Save &amp; Reboot</button>
+      <button id="wifiForget" class="dng" type="button">Forget Wi-Fi</button>
+    </div>
+    <div id="wifiMsg" class="msg"></div>
+  </section>
+  <section class="card">
+    <h2>Bluetooth</h2>
+    <div class="kv"><span>Status</span><strong id="bState">—</strong></div>
+    <div class="kv"><span>Bonded Address</span><span id="bAddr">—</span></div>
+    <label for="bleName">BLE Device Name (1–24 ASCII chars)</label>
+    <input id="bleName" maxlength="24" placeholder="ESP32-HID">
+    <div class="row">
+      <button id="bleSave" class="pri" type="button">Save Name</button>
+      <button id="bleAdv" type="button">Re-advertise</button>
+      <button id="bleForget" class="dng" type="button">Forget BLE Bond</button>
+    </div>
+    <div id="bleMsg" class="msg"></div>
+  </section>
+  <section class="card">
+    <h2>Firmware Update (OTA)</h2>
+    <p class="mut">Upload <code>firmware.bin</code> only &mdash; do <strong>NOT</strong> upload <code>factory.bin</code>.</p>
+    <input id="otaFile" type="file" accept=".bin">
+    <progress id="otaProg" class="hide" max="100" value="0"></progress>
+    <div class="row"><button id="otaBtn" class="pri" type="button">Upload &amp; Update</button></div>
+    <div id="otaMsg" class="msg"></div>
+  </section>
+  <section class="card">
+    <h2>System</h2>
+    <div class="kv"><span>Firmware Version</span><span id="sVer">—</span></div>
+    <div class="kv"><span>Free Heap</span><span id="sHeap">—</span></div>
+    <div class="kv"><span>Uptime</span><span id="sUp">—</span></div>
+    <div class="row">
+      <button id="rebootBtn" type="button">Reboot</button>
+      <button id="resetBtn" class="dng" type="button">Factory Reset</button>
+    </div>
+    <div id="sysMsg" class="msg"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let wMode = '';
+const msg = (id, t, c = 'mut') => { const e = $(id); e.textContent = t; e.className = 'msg ' + c; };
+const fmtUp = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s`; };
+async function api(url, opt) {
+  const r = await fetch(url, opt), t = await r.text();
+  let d = {}; try { d = t ? JSON.parse(t) : {}; } catch {}
+  if (!r.ok) throw new Error(d.error || d.message || t || `HTTP ${r.status}`);
+  return d;
+}
+async function loadStatus() {
+  const s = await api('/api/status');
+  wMode = String(s.wifiMode || '').toUpperCase();
+  $('wMode').textContent = wMode || '—';
+  $('wSsid').textContent = s.ssid || '—';
+  $('wIp').textContent = s.mdns ? `${s.ip || ''} (${s.mdns})` : (s.ip || '—');
+  $('wRssi').textContent = wMode === 'STA' && s.rssi !== undefined ? `${s.rssi} dBm` : '—';
+  $('bState').textContent = s.bleState || '—';
+  $('bAddr').textContent = s.bonded ? (s.bondedAddr || 'Bonded') : 'None';
+  if (!$('bleName').value && s.bleName) $('bleName').value = s.bleName;
+  $('sVer').textContent = s.fwVersion || '—';
+  $('sHeap').textContent = s.freeHeap !== undefined ? `${Math.round(s.freeHeap / 1024)} KB` : '—';
+  $('sUp').textContent = fmtUp(s.uptimeSec);
+}
+function pollBack(id, okTxt) {
+  let n = 0;
+  const iv = setInterval(async () => {
+    try { await loadStatus(); clearInterval(iv); msg(id, okTxt, 'ok'); }
+    catch { if (++n >= 30) { clearInterval(iv); msg(id, 'Rebooted. Reconnect to the new network/IP if changed.', 'warn'); } }
+  }, 1500);
+}
+$('ssidSel').onchange = () => { if ($('ssidSel').value) $('ssidIn').value = $('ssidSel').value; };
+$('scanBtn').onclick = async () => {
+  const btn = $('scanBtn'), isAp = wMode === 'AP';
+  btn.disabled = true; $('scanWarn').classList.toggle('hide', !isAp);
+  msg('wifiMsg', 'Scanning 2.4 GHz networks…');
+  try {
+    let r = await api(isAp ? '/api/wifi/scan?live=1' : '/api/wifi/scan', { method: 'POST' }), i = 0;
+    while (r.scanning && i++ < 20) { await new Promise((ok) => setTimeout(ok, 700)); r = await api('/api/wifi/scan', { method: 'GET' }); }
+    if (r.scanning) return msg('wifiMsg', 'Scan timed out; please try again.', 'warn');
+    const sel = $('ssidSel'); sel.innerHTML = '<option value="">— Select network —</option>';
+    (r.networks || []).forEach((n) => {
+      const o = document.createElement('option'); o.value = n.ssid;
+      o.textContent = `${n.ssid} (${n.rssi} dBm, ${n.secure ? 'Secured' : 'Open'})`; sel.appendChild(o);
+    });
+    msg('wifiMsg', `Found ${(r.networks || []).length} network(s).`, 'ok');
+  } catch (e) { msg('wifiMsg', e.message, 'err'); } finally { btn.disabled = false; }
+};
+$('wifiSave').onclick = async () => {
+  const ssid = $('ssidIn').value.trim(), password = $('passIn').value, enc = new TextEncoder(), passLen = enc.encode(password).length;
+  if (!ssid || enc.encode(ssid).length > 32) return msg('wifiMsg', 'SSID must be 1–32 bytes.', 'err');
+  if (passLen > 0 && (passLen < 8 || passLen > 63)) return msg('wifiMsg', 'Password must be empty (open) or 8–63 bytes.', 'err');
+  try {
+    await api('/api/wifi/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ssid, password }) });
+    msg('wifiMsg', 'Saved! Rebooting and waiting for device…', 'ok');
+    setTimeout(() => pollBack('wifiMsg', 'Device is back online.'), 1500);
+  } catch (e) { msg('wifiMsg', e.message, 'err'); }
+};
+$('wifiForget').onclick = async () => {
+  if (!confirm('Forget saved Wi-Fi credentials and reboot into AP mode?')) return;
+  try { await api('/api/wifi/forget', { method: 'POST' }); msg('wifiMsg', 'Wi-Fi forgotten. Rebooting into AP mode…', 'warn'); }
+  catch (e) { msg('wifiMsg', e.message, 'err'); }
+};
+$('bleSave').onclick = async () => {
+  const name = $('bleName').value.trim();
+  if (!/^[\x20-\x7E]{1,24}$/.test(name)) return msg('bleMsg', 'Name must be 1–24 printable ASCII characters.', 'err');
+  try {
+    await api('/api/ble/name', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    msg('bleMsg', 'BLE name saved. Rebooting…', 'ok');
+    setTimeout(() => pollBack('bleMsg', 'BLE name updated.'), 1500);
+  } catch (e) { msg('bleMsg', e.message, 'err'); }
+};
+$('bleAdv').onclick = async () => {
+  try { await api('/api/ble/advertise', { method: 'POST' }); msg('bleMsg', 'Re-advertising started.', 'ok'); setTimeout(() => loadStatus().catch(() => {}), 500); }
+  catch (e) { msg('bleMsg', e.message, 'err'); }
+};
+$('bleForget').onclick = async () => {
+  if (!confirm('Forget the currently bonded phone and allow pairing a new one?')) return;
+  try { await api('/api/ble/forget', { method: 'POST' }); msg('bleMsg', 'BLE bond cleared. Ready to pair a new phone.', 'ok'); setTimeout(() => loadStatus().catch(() => {}), 500); }
+  catch (e) { msg('bleMsg', e.message, 'err'); }
+};
+$('otaBtn').onclick = () => {
+  const file = $('otaFile').files[0];
+  if (!file) return msg('otaMsg', 'Select a firmware.bin file first.', 'err');
+  const btn = $('otaBtn'), prog = $('otaProg');
+  btn.disabled = true; prog.classList.remove('hide'); prog.value = 0; msg('otaMsg', 'Uploading firmware…');
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/ota');
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) { const p = Math.round((ev.loaded / ev.total) * 100); prog.value = p; msg('otaMsg', `Uploading ${p}%…`); } };
+  xhr.onload = () => {
+    btn.disabled = false;
+    if (xhr.status >= 200 && xhr.status < 300) {
+      prog.value = 100; msg('otaMsg', 'Upload complete! Rebooting into new firmware…', 'ok');
+      setTimeout(() => pollBack('otaMsg', 'Firmware update complete and device is online!'), 2000);
+    } else {
+      let m = xhr.responseText || `HTTP ${xhr.status}`;
+      try { const j = JSON.parse(m); m = j.error || j.message || m; } catch {}
+      msg('otaMsg', `OTA failed: ${m}`, 'err');
+    }
+  };
+  xhr.onerror = () => { btn.disabled = false; msg('otaMsg', 'Network error during OTA upload.', 'err'); };
+  xhr.send(file);
+};
+$('rebootBtn').onclick = async () => {
+  try { await api('/api/system/reboot', { method: 'POST' }); msg('sysMsg', 'Rebooting…', 'warn'); setTimeout(() => pollBack('sysMsg', 'Device is back online.'), 1500); }
+  catch (e) { msg('sysMsg', e.message, 'err'); }
+};
+$('resetBtn').onclick = async () => {
+  if (!confirm('Factory reset will erase Wi-Fi credentials, BLE bond, and settings. Continue?')) return;
+  try { await api('/api/system/factory-reset', { method: 'POST' }); msg('sysMsg', 'Factory reset triggered. Rebooting into first-boot AP mode…', 'warn'); }
+  catch (e) { msg('sysMsg', e.message, 'err'); }
+};
+loadStatus().catch((e) => msg('sysMsg', `Status error: ${e.message}`, 'err'));
+</script>
+</body>
+</html>
